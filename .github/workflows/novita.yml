@@ -7,6 +7,7 @@ on:
   workflow_dispatch: {}
 permissions:
   contents: write
+  issues: write
 jobs:
   aggiorna:
     runs-on: ubuntu-latest
@@ -16,12 +17,14 @@ jobs:
         with:
           python-version: "3.12"
       - name: Cerca le novità
+        env:
+          NOTIFICA: ${{ runner.temp }}/notifica.md
         run: |
           cat > /tmp/novita.py << 'PY'
           #!/usr/bin/env python3
           """PK Vault · cerca le nuove uscite di PK e aggiorna upcoming.json.
           Gira su GitHub Actions due volte a settimana. Solo libreria standard."""
-          import json, re, html, datetime, urllib.request, urllib.parse, pathlib
+          import json, os, re, sys, html, time, datetime, urllib.request, urllib.parse, pathlib
 
           OUT = pathlib.Path("upcoming.json")
           UA = {"User-Agent": "Mozilla/5.0 (PK Vault; collezione privata)", "Accept": "*/*"}
@@ -81,6 +84,141 @@ jobs:
                                 "upcoming": bool(re.search(r"preordin|prenota|in uscita|disponibile dal", block, re.I))})
               return items
 
+          # ---------- Catalogo automatico (ComicsBox + articoli di PK Hack) ----------
+          CB = "https://www.comicsbox.it/"
+          AUTO = pathlib.Path("catalogo-auto.json")
+          PK_T = re.compile(r"\bPK|\bPk\b|[Pp]ikappa|Fangus|Evronian")
+          # collana ComicsBox → (serie nell'app, ristampa?)
+          WATCH = {"PKOMNI": ("PK Omnibus", True), "TPLDELUXE": ("De Luxe", True), "TSDLE": ("Super De Luxe", True),
+                   "DISPBKS": ("Volumi speciali", True), "TOPOFUORI": ("Fuoriserie", False), "DSNYSPEVEN": ("PKEDA", False),
+                   "PKAPG": ("Nuovi PK", False)}
+          # albi già in catalogo con un collegamento diverso da ComicsBox
+          SEEN = {"DISPBKS_101", "DSNYSPEVEN_058", "DSNYSPEVEN_061", "DSNYSPEVEN_063"}
+          MESI = "gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre".split()
+
+          GADGET = re.compile(r"statua|portachiavi|\bpins?\b|carte|gadget|robot|pikar|spilla|allegat", re.I)
+
+          def text(h):
+              return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", h))).strip()
+
+          def page(url):
+              """Pagina di ComicsBox (latin-1/utf-8), con qualche tentativo: ogni tanto risponde vuoto."""
+              for t in range(4):
+                  try:
+                      s = get(url)
+                      if "ComicsBox" in s: return s
+                  except Exception as e:
+                      print("  ", url, "→", e)
+                  time.sleep(2 + 3 * t)
+              return ""
+
+          def series_rows(code):
+              rows, start = [], 0
+              while start < 1000:
+                  s = page(f"{CB}serie.php?serie={code}&limite={start}")
+                  if not s: return None
+                  part = []
+                  for tr in re.findall(r"(?s)<tr.*?</tr>", s):
+                      m = re.search(r"/albo/([\w-]+)", tr)
+                      c = [text(x) for x in re.findall(r"(?s)<td.*?</td>", tr)]
+                      if m and len(c) >= 4: part.append((m.group(1), c[0], c[2]))
+                  rows += part
+                  start += 50
+                  if f"limite={start}" not in s: break
+                  time.sleep(.5)
+              return rows or None
+
+          def cover_ok(code):
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(f"{CB}cover/{code}.jpg", headers=UA), timeout=20) as r:
+                      return r.headers.get("Content-Type", "").startswith("image/")
+              except Exception:
+                  return False
+
+          def is_upcoming(when):
+              m = re.match(r"(\w+) (\d{4})", when or "")
+              if not m or m.group(1) not in MESI: return False
+              return (int(m.group(2)), MESI.index(m.group(1)) + 1) > (int(TODAY[:4]), int(TODAY[5:7]))
+
+          def card(code, series, rist, number=None, title=None):
+              s = page(CB + "albo/" + code)
+              if not s: return None, []
+              pick = lambda rx: text(m.group(1)) if (m := re.search(r"(?s)" + rx, s)) else ""
+              when = pick(r'id="data_issue">(.*?)</span>').lower()
+              if not when: return None, []
+              body = text(re.sub(r"(?s)<script.*?</script>", "", s[s.find("funzioni_albo"):]))
+              title = title or pick(r'id="subtitolo_issue">(.*?)</span>').lstrip("| ")
+              title = re.sub(r"^(Disney De Luxe - |PK: )", "", title) or f"{series} {number}"
+              year = re.search(r"\d{4}", when)
+              item = {"id": "RIST-" + code, "series": series, "number": number, "title": title.replace("'", "’"),
+                      "year": int(year.group()) if year else None, "kind": "regular",
+                      "image": f"{CB}cover/{code}.jpg" if cover_ok(code) else "", "source": CB + "albo/" + code, "label": series,
+                      "edition": " · ".join(x for x in (pick(r'id="editore_issue">(.*?)</span>'), when) if x), "when": when, "added": TODAY}
+              if rist: item["rist"] = True
+              alts = [(a, html.unescape(t)) for t, a in re.findall(r'coverita_variant"><a title="([^"]*)" href="/albo/([\w-]+)"', s)]
+              return dict(item, body=body), alts
+
+          def catalogo(news):
+              data = json.loads(AUTO.read_text("utf-8")) if AUTO.exists() else {"items": []}
+              items = data["items"]
+              src = pathlib.Path("index.html").read_text("utf-8")
+              base = json.loads(re.search(r"(?m)^const catalog=(\[.*\]);\s*$", src).group(1))
+              known = set(SEEN) | set(data.get("skip", []))
+              for i in base + items:
+                  known |= set(re.findall(r"/(?:albo|cover)/([\w-]+)", i.get("source", "") + " " + i.get("image", "")))
+              skip, new, failed = set(data.get("skip", [])), [], []
+
+              def add(code, series, rist, number, title=None, check=False):
+                  it, alts = card(code, series, rist, number, title)
+                  if not it: return
+                  if check and not PK_T.search(it["body"]):
+                      if not is_upcoming(it["when"]): skip.add(code)      # già uscito e senza PK: non riguardarlo più
+                      return
+                  known.add(code)
+                  it.pop("body"); new.append(it)
+                  for n, (a, name) in enumerate(alts, 1):
+                      if a in known: continue
+                      known.add(a)
+                      what = name.split(" - ", 1)[-1]
+                      if GADGET.search(what): skip.add(a); continue
+                      again = re.search(r"edizione|ristampa", what, re.I)
+                      new.append({**it, "id": "RIST-" + a, "number": f"{number} V{n}", "title": it["title"] + " · " + what,
+                                  "kind": "reprint" if again else "variant", "source": CB + "albo/" + a,
+                                  "image": f"{CB}cover/{a}.jpg" if cover_ok(a) else ""})
+
+              for code, (series, rist) in WATCH.items():
+                  rows = series_rows(code)
+                  if rows is None:
+                      print("   ComicsBox:", code, "non letto"); failed.append(code); continue
+                  for c, number, title in rows:
+                      if c in known: continue
+                      if code == "PKAPG":       # Paperinik mensile: solo dopo il n. 120 e solo se parla di PK
+                          if int(re.sub(r"\D", "", c) or 0) <= 171: continue
+                          n = re.search(r"Paperinik (\d+)", title)
+                          add(c, series, rist, n.group(1) if n else number, title or None, check=True)
+                      elif code == "PKOMNI" or PK_T.search(title):
+                          s = "Nuovi PK" if code == "DSNYSPEVEN" and "PKEDA" not in title else series
+                          add(c, s, rist, number)
+              # storie su Topolino: le ricaviamo dai titoli degli articoli di PK Hack
+              for p in news:
+                  m = re.search(r"Topolino\s*#?\s*(\d{4})", p["title"])
+                  if p.get("src") == "PK Hack" and m and f"TOPOLIB_{m.group(1)}" not in known:
+                      t = re.sub(r"\s*[-–(]*\s*Topolino\s*#?\s*\d{4}\)?\s*", "", p["title"]).strip()
+                      add(f"TOPOLIB_{m.group(1)}", "Nuovi PK", False, m.group(1), t or None)
+              for i in items:                   # copertine arrivate dopo
+                  code = i["source"].rsplit("/", 1)[-1]
+                  if not i["image"] and cover_ok(code): i["image"] = f"{CB}cover/{code}.jpg"
+              items += new
+              for i in items:
+                  i.pop("upcoming", None)
+                  if is_upcoming(i.get("when")): i["upcoming"] = True
+              AUTO.write_text(json.dumps({"items": items, "skip": sorted(skip)}, ensure_ascii=False, indent=1), "utf-8")
+              print(f"Catalogo · {len(new)} nuovi albi · {len(items)} automatici in totale")
+              if new and os.environ.get("NOTIFICA"):
+                  righe = [f"- **{i['series']} {i['number']}** · [{i['title']}]({i['source']}) · {i['edition']}" + (" · _in uscita_" if i.get("upcoming") else "") for i in new]
+                  pathlib.Path(os.environ["NOTIFICA"]).write_text("\n".join(righe) + "\n", "utf-8")
+              return failed
+
           def main():
               old = {}
               if OUT.exists():
@@ -99,14 +237,26 @@ jobs:
                       "news": news[:25] or old.get("news", []), "items": items}
               OUT.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
               print(f"OK · {len(data['news'])} articoli · {len(items)} albi candidati")
+              print("Catalogo…")
+              if len(catalogo(news)) == len(WATCH): sys.exit("ComicsBox non raggiungibile: catalogo non controllato")
 
           if __name__ == "__main__":
               main()
           PY
           python /tmp/novita.py
       - name: Salva se ci sono novità
+        if: always()
         run: |
           git config user.name "pk-vault-bot"
           git config user.email "pk-vault-bot@users.noreply.github.com"
           git add upcoming.json
+          if [ -f catalogo-auto.json ]; then git add catalogo-auto.json; fi
           git diff --cached --quiet || (git commit -m "Novità PK $(date +%F)" && git push)
+      - name: Avvisa dei nuovi albi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTIFICA: ${{ runner.temp }}/notifica.md
+        run: |
+          [ -s "$NOTIFICA" ] || exit 0
+          printf '\n@%s, li trovi già nel catalogo di PK Vault.\n' "$GITHUB_REPOSITORY_OWNER" >> "$NOTIFICA"
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "Nuovi albi PK · $(date +%d/%m/%Y)" --body-file "$NOTIFICA"
