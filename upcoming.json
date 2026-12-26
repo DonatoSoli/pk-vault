@@ -1,6 +1,12 @@
 {
- "updated": "2026-12-24T13:03:34Z",
+ "updated": "2026-12-26T20:39:01Z",
  "news": [
+  {
+   "title": "Buon Natale!!!",
+   "link": "https://pkhack.altervista.org/buon-natale-13/",
+   "date": "2026-12-25T00:01:47",
+   "src": "PK Hack"
+  },
   {
    "title": "Pk Early Days Adventures -3. Un passo ancora",
    "link": "https://www.papersera.net/wp/2026/11/12/pk-early-days-adventures-3-un-passo-ancora/",
@@ -132,13 +138,11 @@
    "link": "https://pkhack.altervista.org/paperinik-108-05-12-2025/",
    "date": "2025-12-15T00:27:39",
    "src": "PK Hack"
-  },
-  {
-   "title": "Paperinik #107 (05/11/2025)",
-   "link": "https://pkhack.altervista.org/paperinik-107-05-11-2025/",
-   "date": "2025-11-20T23:11:36",
-   "src": "PK Hack"
   }
  ],
- "items": []
+ "items": [],
+ "next": {
+  "link": "https://pkhack.altervista.org/pk-whats-next/",
+  "modified": "2026-11-11T00:07:43"
+ }
 }
