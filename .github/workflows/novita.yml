@@ -135,10 +135,33 @@ jobs:
               except Exception:
                   return False
 
-          def is_upcoming(when):
-              m = re.match(r"(\w+) (\d{4})", when or "")
-              if not m or m.group(1) not in MESI: return False
-              return (int(m.group(2)), MESI.index(m.group(1)) + 1) > (int(TODAY[:4]), int(TODAY[5:7]))
+          def release(when, day=""):
+              """Data ISO: il giorno se lo conosciamo e cade nel mese indicato, altrimenti solo il mese."""
+              m = re.search(r"([a-z]+) (\d{4})", when or "")
+              if not m or m.group(1) not in MESI: return day
+              month = f"{m.group(2)}-{MESI.index(m.group(1)) + 1:02d}"
+              return day if day.startswith(month) else month
+
+          def is_upcoming(date, added=""):
+              """Un mese in corso conta solo se l'albo era annunciato da prima."""
+              if len(date) > 7: return date >= TODAY
+              return date > TODAY[:7] or (date == TODAY[:7] and "" < added[:7] < date)
+
+          def days(news):
+              """Giorni di uscita dai titoli di PK Hack, es. «Paperinik #119 (05/11/2026)»."""
+              out = {}
+              for p in news:
+                  m = re.search(r"Paperinik\s*#\s*(\d+)\s*\((\d\d)/(\d\d)/(\d{4})\)", p["title"])
+                  if m and p.get("src") == "PK Hack": out[m.group(1)] = f"{m.group(4)}-{m.group(3)}-{m.group(2)}"
+              return out
+
+          def whats_next():
+              """L'articolo di PK Hack con gli annunci: lo mostriamo con la data dell'ultima modifica."""
+              try:
+                  p = json.loads(get("https://pkhack.altervista.org/wp-json/wp/v2/posts?slug=pk-whats-next&_fields=link,modified"))[0]
+                  return {"link": p["link"], "modified": p["modified"]}
+              except Exception as e:
+                  print("   What's Next →", e); return None
 
           def card(code, series, rist, number=None, title=None):
               s = page(CB + "albo/" + code)
@@ -153,7 +176,7 @@ jobs:
               item = {"id": "RIST-" + code, "series": series, "number": number, "title": title.replace("'", "’"),
                       "year": int(year.group()) if year else None, "kind": "regular",
                       "image": f"{CB}cover/{code}.jpg" if cover_ok(code) else "", "source": CB + "albo/" + code, "label": series,
-                      "edition": " · ".join(x for x in (pick(r'id="editore_issue">(.*?)</span>'), when) if x), "when": when, "added": TODAY}
+                      "edition": " · ".join(x for x in (pick(r'id="editore_issue">(.*?)</span>'), when) if x), "when": when, "date": release(when), "added": TODAY}
               if rist: item["rist"] = True
               alts = [(a, html.unescape(t)) for t, a in re.findall(r'coverita_variant"><a title="([^"]*)" href="/albo/([\w-]+)"', s)]
               return dict(item, body=body), alts
@@ -167,12 +190,13 @@ jobs:
               for i in base + items:
                   known |= set(re.findall(r"/(?:albo|cover)/([\w-]+)", i.get("source", "") + " " + i.get("image", "")))
               skip, new, failed = set(data.get("skip", [])), [], []
+              giorni, spostati = days(news), []
 
               def add(code, series, rist, number, title=None, check=False):
                   it, alts = card(code, series, rist, number, title)
                   if not it: return
                   if check and not PK_T.search(it["body"]):
-                      if not is_upcoming(it["when"]): skip.add(code)      # già uscito e senza PK: non riguardarlo più
+                      if not is_upcoming(it["date"]) and it["date"] < TODAY[:7]: skip.add(code)      # già uscito e senza PK: non riguardarlo più
                       return
                   known.add(code)
                   it.pop("body"); new.append(it)
@@ -208,14 +232,22 @@ jobs:
               for i in items:                   # copertine arrivate dopo
                   code = i["source"].rsplit("/", 1)[-1]
                   if not i["image"] and cover_ok(code): i["image"] = f"{CB}cover/{code}.jpg"
+                  if is_upcoming(i.get("date", ""), i.get("added", "")):      # non ancora uscito: la data può cambiare
+                      it, _ = card(code, i["series"], i.get("rist"), i["number"], i["title"])
+                      if it and it["when"] != i["when"]:
+                          i["edition"] = i["edition"].replace(i["when"], it["when"])
+                          i.update(when=it["when"], date=it["date"], year=it["year"]); spostati.append(i)
               items += new
               for i in items:
                   i.pop("upcoming", None)
-                  if is_upcoming(i.get("when")): i["upcoming"] = True
+                  if i["source"].rsplit("/", 1)[-1].startswith("PKAPG_"):
+                      i["date"] = release(i["when"], giorni.get(i["number"].split(" ")[0], ""))
+                  if is_upcoming(i.get("date", ""), i.get("added", "")): i["upcoming"] = True
               AUTO.write_text(json.dumps({"items": items, "skip": sorted(skip)}, ensure_ascii=False, indent=1), "utf-8")
               print(f"Catalogo · {len(new)} nuovi albi · {len(items)} automatici in totale")
-              if new and os.environ.get("NOTIFICA"):
+              if (new or spostati) and os.environ.get("NOTIFICA"):
                   righe = [f"- **{i['series']} {i['number']}** · [{i['title']}]({i['source']}) · {i['edition']}" + (" · _in uscita_" if i.get("upcoming") else "") for i in new]
+                  righe += [f"- Data cambiata: **{i['series']} {i['number']}** · {i['title']} · ora {i['when']}" for i in spostati]
                   pathlib.Path(os.environ["NOTIFICA"]).write_text("\n".join(righe) + "\n", "utf-8")
               return failed
 
@@ -234,7 +266,7 @@ jobs:
                   prev[i["id"]] = {**prev.get(i["id"], {}), **i}
               items = sorted(prev.values(), key=lambda i: i.get("date", ""), reverse=True)[:80]
               data = {"updated": datetime.datetime.utcnow().replace(microsecond=0).isoformat() + "Z",
-                      "news": news[:25] or old.get("news", []), "items": items}
+                      "news": news[:25] or old.get("news", []), "items": items, "next": whats_next() or old.get("next")}
               OUT.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
               print(f"OK · {len(data['news'])} articoli · {len(items)} albi candidati")
               print("Catalogo…")
@@ -258,5 +290,5 @@ jobs:
           NOTIFICA: ${{ runner.temp }}/notifica.md
         run: |
           [ -s "$NOTIFICA" ] || exit 0
-          printf '\n@%s, li trovi già nel catalogo di PK Vault.\n' "$GITHUB_REPOSITORY_OWNER" >> "$NOTIFICA"
-          gh issue create --repo "$GITHUB_REPOSITORY" --title "Nuovi albi PK · $(date +%d/%m/%Y)" --body-file "$NOTIFICA"
+          printf '\n@%s, trovi tutto già aggiornato in PK Vault.\n' "$GITHUB_REPOSITORY_OWNER" >> "$NOTIFICA"
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "Novità in catalogo PK · $(date +%d/%m/%Y)" --body-file "$NOTIFICA"
