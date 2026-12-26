@@ -101,15 +101,17 @@ jobs:
           def text(h):
               return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", h))).strip()
 
-          def page(url):
+          LAST = ["risposta vuota"]
+
+          def page(url, tries=4):
               """Pagina di ComicsBox (latin-1/utf-8), con qualche tentativo: ogni tanto risponde vuoto."""
-              for t in range(4):
+              for t in range(tries):
                   try:
                       s = get(url)
                       if "ComicsBox" in s: return s
                   except Exception as e:
-                      print("  ", url, "→", e)
-                  time.sleep(2 + 3 * t)
+                      LAST[0] = str(e); print("  ", url, "→", e)
+                  if t < tries - 1: time.sleep(2 + 3 * t)
               return ""
 
           def series_rows(code):
@@ -181,6 +183,50 @@ jobs:
               alts = [(a, html.unescape(t)) for t, a in re.findall(r'coverita_variant"><a title="([^"]*)" href="/albo/([\w-]+)"', s)]
               return dict(item, body=body), alts
 
+          def pkhack():
+              """Albi ricavati dagli articoli di PK Hack: titolo, giorno, prezzo e copertina."""
+              posts = json.loads(get("https://pkhack.altervista.org/wp-json/wp/v2/posts?per_page=30&_fields=date,link,title,content"))
+              out = []
+              for p in posts:
+                  name, raw = html.unescape(p["title"]["rendered"]).strip(), p["content"]["rendered"]
+                  body = text(raw)
+                  if m := re.match(r"PKEDA\s*#\s*([-–]?\d+)\s*[–-]\s*(.+)", name):
+                      series, label, number, title = "PKEDA", "PKEDA", m[1].replace("–", "-"), m[2]
+                  elif m := re.match(r"Paperinik\s*#\s*(\d+)", name):      # mensile: solo se contiene una storia «PK – Titolo (autori)»
+                      s = re.search(r"\bPK\s*[–-]\s*([^()]{2,60}?)\s*\([^)]*\)\s*[-–]?\s*>?\s*Inedita", body.split("Commento")[0])
+                      if not s: continue
+                      series, label, number, title = "Nuovi PK", "Paperinik", m[1], s[1]
+                  elif m := re.match(r"(?:PK|Pk|Pikappa)\s*#\s*(\d+)\s*[–-]\s*(.+)", name):      # la nuova serie spillata
+                      series, label, number, title = "Nuovi PK", "PK", m[1], m[2]
+                  elif m := re.search(r"Topolino\s*#?\s*(\d{4})", name):
+                      series, label, number = "Nuovi PK", "Topolino", m[1]
+                      title = re.sub(r"\s*[-–(]*\s*Topolino\s*#?\s*\d{4}\)?\s*", "", name).strip() or name
+                  else: continue
+                  y, d = int(p["date"][:4]), re.search(r"\((\d\d)/(\d\d)/(\d{4})\)", name)
+                  if d: date = f"{d[3]}-{d[2]}-{d[1]}"
+                  else:
+                      d = re.search(r"\b(\d{1,2})°?\s+(" + "|".join(MESI) + r")(?:\s+(\d{4}))?", body[:300].lower())
+                      if d:
+                          year, month = int(d[3] or y), MESI.index(d[2]) + 1
+                          if not d[3] and month < int(p["date"][5:7]) - 6: year += 1      # articolo di dicembre, albo di gennaio
+                          date = f"{year}-{month:02d}-{int(d[1]):02d}"
+                      else: date = p["date"][:7]
+                  cost = re.search(r"(\d+,\d\d)\s?€", body[:400])
+                  imgs = [i for i in re.findall(r'<img[^>]+?src="(https://[^"]+)"', raw) if not re.search(r"statua|splash|variant", i, re.I)]
+                  out.append({"id": f"PKH-{label}-{number}", "series": series, "number": number, "title": title.replace("'", "’").strip(), "year": int(date[:4]),
+                              "kind": "regular", "image": imgs[0] if imgs else "", "source": p["link"], "label": label,
+                              "edition": "Prima pubblicazione", "when": f"{MESI[int(date[5:7]) - 1]} {date[:4]}", "date": date, "added": TODAY,
+                              **({"cost": cost[1] + " €"} if cost else {})})
+              return out
+
+          def key(i):
+              """Stesso albo anche se arriva da fonti diverse."""
+              n = str(i.get("number", "")).split(" ")[0]
+              if i.get("rist"): return None
+              if re.fullmatch(r"3\d{3}", n): return "Topolino " + n
+              if i.get("series") == "Untold Tales": return "Paperinik " + n
+              return f"{i.get('label')} {n}"
+
           def catalogo(news):
               data = json.loads(AUTO.read_text("utf-8")) if AUTO.exists() else {"items": []}
               items = data["items"]
@@ -195,6 +241,9 @@ jobs:
               def add(code, series, rist, number, title=None, check=False):
                   it, alts = card(code, series, rist, number, title)
                   if not it: return
+                  e = re.search(r"-\d+", it["title"]) if it["series"] == "PKEDA" else None
+                  if key({**it, "label": "Paperinik"} if code.startswith("PKAPG_") else {**it, "number": e.group()} if e else it) in have:
+                      known.add(code); skip.add(code); return      # già preso da PK Hack
                   if check and not PK_T.search(it["body"]):
                       if not is_upcoming(it["date"]) and it["date"] < TODAY[:7]: skip.add(code)      # già uscito e senza PK: non riguardarlo più
                       return
@@ -210,7 +259,21 @@ jobs:
                                   "kind": "reprint" if again else "variant", "source": CB + "albo/" + a,
                                   "image": f"{CB}cover/{a}.jpg" if cover_ok(a) else ""})
 
-              for code, (series, rist) in WATCH.items():
+              have = {key(i) for i in base + items} - {None}
+              try: trovati = pkhack()
+              except Exception as e:
+                  print(f"::warning title=PK Hack::Non leggibile: {e}"); trovati = None
+              for it in trovati or []:
+                  old = next((i for i in items if key(i) == key(it)), None)
+                  if old and old.get("tmp"):             # annuncio inserito prima che si sapessero i dettagli
+                      old.pop("tmp"); old.update({k: v for k, v in it.items() if v and k not in ("id", "added")}); spostati.append(old)
+                  elif key(it) not in have:
+                      have.add(key(it)); new.append(it)
+              # ComicsBox (De Luxe, Omnibus, variant…) può non rispondere ai server di GitHub: in quel caso si va avanti senza
+              cb = bool(page(f"{CB}serie.php?serie=PKOMNI&limite=0", 2))
+              if not cb: print(f"::warning title=ComicsBox::Non leggibile da qui ({LAST[0]}): De Luxe, Omnibus e variant non controllati")
+
+              for code, (series, rist) in WATCH.items() if cb else ():
                   rows = series_rows(code)
                   if rows is None:
                       print("   ComicsBox:", code, "non letto"); failed.append(code); continue
@@ -226,10 +289,11 @@ jobs:
               # storie su Topolino: le ricaviamo dai titoli degli articoli di PK Hack
               for p in news:
                   m = re.search(r"Topolino\s*#?\s*(\d{4})", p["title"])
-                  if p.get("src") == "PK Hack" and m and f"TOPOLIB_{m.group(1)}" not in known:
+                  if cb and p.get("src") == "PK Hack" and m and f"Topolino {m.group(1)}" not in have and f"TOPOLIB_{m.group(1)}" not in known:
                       t = re.sub(r"\s*[-–(]*\s*Topolino\s*#?\s*\d{4}\)?\s*", "", p["title"]).strip()
                       add(f"TOPOLIB_{m.group(1)}", "Nuovi PK", False, m.group(1), t or None)
               for i in items:                   # copertine arrivate dopo
+                  if not cb or "comicsbox" not in i["source"]: continue
                   code = i["source"].rsplit("/", 1)[-1]
                   if not i["image"] and cover_ok(code): i["image"] = f"{CB}cover/{code}.jpg"
                   if is_upcoming(i.get("date", ""), i.get("added", "")):      # non ancora uscito: la data può cambiare
@@ -247,9 +311,9 @@ jobs:
               print(f"Catalogo · {len(new)} nuovi albi · {len(items)} automatici in totale")
               if (new or spostati) and os.environ.get("NOTIFICA"):
                   righe = [f"- **{i['series']} {i['number']}** · [{i['title']}]({i['source']}) · {i['edition']}" + (" · _in uscita_" if i.get("upcoming") else "") for i in new]
-                  righe += [f"- Data cambiata: **{i['series']} {i['number']}** · {i['title']} · ora {i['when']}" for i in spostati]
+                  righe += [f"- Aggiornato: **{i['series']} {i['number']}** · {i['title']} · {i['when']}" for i in spostati]
                   pathlib.Path(os.environ["NOTIFICA"]).write_text("\n".join(righe) + "\n", "utf-8")
-              return failed
+              return trovati is None and (not cb or len(failed) == len(WATCH))
 
           def main():
               old = {}
@@ -270,7 +334,7 @@ jobs:
               OUT.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
               print(f"OK · {len(data['news'])} articoli · {len(items)} albi candidati")
               print("Catalogo…")
-              if len(catalogo(news)) == len(WATCH): sys.exit("ComicsBox non raggiungibile: catalogo non controllato")
+              if catalogo(news): sys.exit("Né PK Hack né ComicsBox raggiungibili: catalogo non controllato")
 
           if __name__ == "__main__":
               main()

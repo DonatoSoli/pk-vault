@@ -1,4 +1,22 @@
 {
- "items": [],
+ "items": [
+  {
+   "id": "PKNS-0",
+   "series": "Nuovi PK",
+   "number": "0",
+   "title": "La nuova serie, numero 0",
+   "year": 2027,
+   "kind": "regular",
+   "image": "",
+   "source": "https://www.papersera.net/wp/2026/11/06/lucca-comics-games-2026-il-reportage-del-papersera/",
+   "label": "PK",
+   "edition": "Panini · spillato bimestrale · Francesco Testi e Lorenzo Pastrovicchio · titolo da annunciare",
+   "when": "marzo 2027",
+   "date": "2027-03",
+   "added": "2026-12-26",
+   "tmp": true,
+   "upcoming": true
+  }
+ ],
  "skip": []
 }
