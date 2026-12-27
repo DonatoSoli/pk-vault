@@ -16,8 +16,6 @@ jobs:
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ github.token }}
-      TEMP_PK: ${{ runner.temp }}/pk.md
-      TEMP_DYLAN: ${{ runner.temp }}/dylan.md
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,20 +24,20 @@ jobs:
       - name: Cerca le uscite di Dylan Dog
         id: dylan
         if: github.event.schedule != '0 6 * * 1,4'
-        run: NOTIFICA="$TEMP_DYLAN" python strumenti/dylan.py
+        run: NOTIFICA="$RUNNER_TEMP/dylan.md" python strumenti/dylan.py
       - name: Cerca le novità di PK
         id: pk
         if: ${{ !cancelled() && github.event.schedule != '17 */4 * * *' }}
-        run: NOTIFICA="$TEMP_PK" python strumenti/pk.py
+        run: NOTIFICA="$RUNNER_TEMP/pk.md" python strumenti/pk.py
       # Una issue con la menzione fa arrivare l'email (e la notifica dell'app GitHub)
       - name: Avvisa per Dylan Dog
         id: avvisa
         if: ${{ !cancelled() && steps.dylan.outcome == 'success' }}
         run: |
-          [ -s "$TEMP_DYLAN" ] || exit 0
-          tail -n +2 "$TEMP_DYLAN" > "$RUNNER_TEMP/corpo.md"
+          [ -s "$RUNNER_TEMP/dylan.md" ] || exit 0
+          tail -n +2 "$RUNNER_TEMP/dylan.md" > "$RUNNER_TEMP/corpo.md"
           printf '\n@%s\n' "$GITHUB_REPOSITORY_OWNER" >> "$RUNNER_TEMP/corpo.md"
-          gh issue create --repo "$GITHUB_REPOSITORY" --title "$(head -n 1 "$TEMP_DYLAN")" --body-file "$RUNNER_TEMP/corpo.md"
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$(head -n 1 "$RUNNER_TEMP/dylan.md")" --body-file "$RUNNER_TEMP/corpo.md"
       - name: Salva se ci sono novità
         if: ${{ !cancelled() }}
         run: |
@@ -52,6 +50,6 @@ jobs:
       - name: Avvisa per PK
         if: ${{ !cancelled() }}
         run: |
-          [ -s "$TEMP_PK" ] || exit 0
-          printf '\n@%s, trovi tutto già aggiornato in Vault.\n' "$GITHUB_REPOSITORY_OWNER" >> "$TEMP_PK"
-          gh issue create --repo "$GITHUB_REPOSITORY" --title "Novità in catalogo PK · $(date +%d/%m/%Y)" --body-file "$TEMP_PK"
+          [ -s "$RUNNER_TEMP/pk.md" ] || exit 0
+          printf '\n@%s, trovi tutto già aggiornato in Vault.\n' "$GITHUB_REPOSITORY_OWNER" >> "$RUNNER_TEMP/pk.md"
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "Novità in catalogo PK · $(date +%d/%m/%Y)" --body-file "$RUNNER_TEMP/pk.md"
