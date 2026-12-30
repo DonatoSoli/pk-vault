@@ -1,6 +1,26 @@
 {
- "updated": "2026-12-26T19:59:18Z",
+ "updated": "2026-12-30T06:25:30Z",
  "items": [
+  {
+   "title": "Mosaico criminale",
+   "source": "https://www.sergiobonelli.it/prodotto/mosaico-criminale-2/",
+   "image": "https://www.sergiobonelli.it/wp-content/uploads/2026/12/17_Dylan-Dog-485_cover.jpg",
+   "date": "2027-01-30",
+   "price": "5,80",
+   "pages": "96",
+   "format": "16x21 cm, b/n",
+   "barcode": "977112158004770485",
+   "story": "Rita Porretto & Silvia Mericone",
+   "script": "Rita Porretto & Silvia Mericone",
+   "art": "Marco Nizzoli",
+   "coverBy": "Raul & Gianluca Cestaro",
+   "year": 2027,
+   "id": "DD-485",
+   "series": "Serie regolare",
+   "label": "Dylan Dog",
+   "number": "485",
+   "kind": "regular"
+  },
   {
    "title": "Irreversibile",
    "source": "https://www.sergiobonelli.it/prodotto/irreversibile/",
